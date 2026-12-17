@@ -51,7 +51,7 @@ echo "[4/5] Saját szerver + extra futásidejű csomagok bemásolása..."
 # semmit nem tudó server.js-t a mi saját szerverünkkel (lásd server.js).
 cp server.js "$OUTPUT_DIR/server.js"
 mkdir -p "$OUTPUT_DIR/src/server"
-cp src/server/env.js src/server/uploader.js "$OUTPUT_DIR/src/server/"
+cp src/server/env.js src/server/uploader.js src/server/watchdog.js "$OUTPUT_DIR/src/server/"
 
 mkdir -p "$OUTPUT_DIR/node_modules"
 for pkg in "${EXTRA_DEPS[@]}"; do

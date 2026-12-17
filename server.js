@@ -18,6 +18,7 @@
 
 import "./src/server/env.js";
 import { notifyFailure, writeLog } from "./src/server/uploader.js";
+import { startWatchdog } from "./src/server/watchdog.js";
 import next from "next";
 import http from "http";
 import fs from "fs";
@@ -25,6 +26,12 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Az app mappáját env változóban adjuk tovább, mert a Next.js által
+// bebundle-ölt run-upload route-ban a __dirname nem az app mappára
+// mutat - a feltöltő ebből tudja, hová írja a LOG\last-run.json
+// életjel fájlt, amit a lenti dead man's switch figyelő olvas.
+process.env.APP_DIR = __dirname;
 
 // A Next.js "output: standalone" build szándékosan NEM másolja be a
 // webpack csomagot a node_modules/next alá (build-time only, futáshoz
@@ -100,3 +107,8 @@ http
   .listen(port, () => {
     console.log(`> Ready on http://localhost:${port}`);
   });
+
+// Dead man's switch: riaszt, ha hosszú ideje nem futott feltöltés
+// (pl. mert a Trigger task jelszócsere után el sem indul) - lásd
+// src/server/watchdog.js.
+startWatchdog();

@@ -52,6 +52,7 @@ copy /y "%PROJECT_DIR%\server.js" "%OUTPUT_DIR%\server.js" >nul
 mkdir "%OUTPUT_DIR%\src\server" 2>nul
 copy /y "%PROJECT_DIR%\src\server\env.js" "%OUTPUT_DIR%\src\server\" >nul
 copy /y "%PROJECT_DIR%\src\server\uploader.js" "%OUTPUT_DIR%\src\server\" >nul
+copy /y "%PROJECT_DIR%\src\server\watchdog.js" "%OUTPUT_DIR%\src\server\" >nul
 
 :: Ezeket a csomagokat csak a mi sajat server.js / env.js /
 :: uploader.js kodunk hasznalja. A Next.js "standalone" tracing csak

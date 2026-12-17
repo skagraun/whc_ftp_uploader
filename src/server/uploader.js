@@ -126,7 +126,11 @@ export async function writeLog(baseDir, message) {
 // akaszthatja meg a feltöltést.
 // Exportálva van, mert a server.js is ezt hívja, ha maga a szerver
 // folyamat száll el egy el nem kapott hiba miatt.
-export async function notifyFailure(watchDir, errorLines) {
+// Az opcionális harmadik paraméterrel (subject / intro) a tárgy és a
+// bevezető mondat felülírható - ezt a dead man's switch figyelő
+// használja, mert ott nem "sikertelen feltöltésről" van szó, hanem
+// arról, hogy egyáltalán nem fut a feltöltés.
+export async function notifyFailure(watchDir, errorLines, options = {}) {
   const SMTP_HOST = process.env.SMTP_HOST;
   const ALERT_EMAIL_TO = process.env.ALERT_EMAIL_TO;
 
@@ -134,7 +138,7 @@ export async function notifyFailure(watchDir, errorLines) {
     console.warn(
       "[uploader] SMTP_HOST vagy ALERT_EMAIL_TO nincs beállítva - nem küldök e-mail értesítést a sikertelen feltöltésről."
     );
-    return;
+    return false;
   }
 
   try {
@@ -162,24 +166,27 @@ export async function notifyFailure(watchDir, errorLines) {
     await transporter.sendMail({
       from: process.env.SMTP_FROM || "whc-ftp-uploader@opmobility.com",
       to: ALERT_EMAIL_TO,
-      subject: `[WHC FTP Uploader] Sikertelen feltöltés - ${watchDir}`,
+      subject:
+        options.subject || `[WHC FTP Uploader] Sikertelen feltöltés - ${watchDir}`,
       text: [
-        `A feltöltés nem sikerült (${new Date().toISOString()}).`,
+        options.intro || `A feltöltés nem sikerült (${new Date().toISOString()}).`,
         `Figyelt mappa: ${watchDir}`,
         "",
-        "Hibák:",
+        options.listTitle || "Hibák:",
         ...errorLines.map((line) => `- ${line}`),
       ].join("\n"),
     });
-    console.log(`[uploader] Failure notification sent to ${ALERT_EMAIL_TO}`);
-    await logIfPossible(`Failure notification e-mail sent to ${ALERT_EMAIL_TO}`);
+    console.log(`[uploader] Notification sent to ${ALERT_EMAIL_TO}`);
+    await logIfPossible(`Notification e-mail sent to ${ALERT_EMAIL_TO}`);
+    return true;
   } catch (err) {
     // Az e-mail küldés hibája sosem dobjon tovább - a feltöltés
     // eredménye a log fájlban és a konzolon amúgy is megvan.
     // A napi logba IS beírjuk: korábban ez csak a konzolra ment, így
     // abból, hogy "nem jött e-mail", utólag nem derült ki, miért.
     console.error("[uploader] Failed to send failure notification:", err.message || err);
-    await logIfPossible(`Failure notification e-mail FAILED: ${err.message || err}`);
+    await logIfPossible(`Notification e-mail FAILED: ${err.message || err}`);
+    return false;
   }
 }
 
@@ -199,14 +206,58 @@ async function logIfPossible(msg) {
 // indíts újat" beállítása - ez itt egy plusz, alkalmazásszintű védelem.)
 let isRunning = false;
 
+// ------------------------------------------------------------
+// "Életjel" (heartbeat) fájl a dead man's switch figyelőhöz
+// (lásd src/server/watchdog.js).
+// Minden BEFEJEZETT futás végén (akár sikeres, akár hibás) beírjuk
+// ide az időpontot. A figyelő ebből látja, ha hosszú ideje egyáltalán
+// nem futott feltöltés - pl. mert a Trigger task el sem indul (lejárt
+// vagy megváltozott jelszó a Task Scheduler-ben), le van tiltva, vagy
+// egy futás örökre beragadt. Ilyenkor ugyanis a mi kódunk egy sora
+// sem fut le, így se log, se hiba e-mail nem keletkezne.
+//
+// MIÉRT FÁJL és nem memóriabeli változó: (1) ezt a modult a Next.js
+// a run-upload route-ba külön bebundle-öli, így a server.js-ben futó
+// figyelő egy MÁSIK példányát látná ugyanennek a modulnak - a változó
+// nem lenne közös; (2) a fájl a szerver újraindítását is túléli, így
+// egy újraindulás nem "nullázza" le a kimaradás tényét.
+//
+// A fájl az app mappa LOG almappájába kerül (a server.js az APP_DIR
+// env változóban adja át a saját mappáját; ha nincs, az aktuális
+// munkamappa - a _run.bat úgyis oda lép be).
+export function heartbeatFile() {
+  const appDir = process.env.APP_DIR || process.cwd();
+  return path.join(appDir, "LOG", "last-run.json");
+}
+
+async function writeHeartbeat(ok) {
+  try {
+    const file = heartbeatFile();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      JSON.stringify({ finishedAt: new Date().toISOString(), ok }),
+      "utf8"
+    );
+  } catch (err) {
+    // Az életjel írásának hibája ne akassza meg a futást - legrosszabb
+    // esetben a figyelő egy felesleges riasztást küld, ami jobb, mint a csend.
+    console.error("[uploader] Failed to write heartbeat:", err.message || err);
+  }
+}
+
 export async function processAndUploadAll() {
   if (isRunning) {
     console.log("[uploader] Skipped: previous run still in progress.");
     return;
   }
   isRunning = true;
+  // Csak azt jelöli, hogy a futás végig lement-e kivétel nélkül - a
+  // részletes hibákról (FTP, egyes fájlok) a runUploadJob maga küld e-mailt.
+  let completed = false;
   try {
     await runUploadJob();
+    completed = true;
   } catch (err) {
     // Ide akkor futunk, ha MÉG A KONFIGURÁCIÓ/ELŐKÉSZÍTÉS is elhasalt
     // (pl. hiányzó/törölt .env, rossz WATCH_DIR útvonal, nem elérhető
@@ -217,6 +268,9 @@ export async function processAndUploadAll() {
     console.error(`[uploader] ${msg}`);
     await notifyFailure(process.env.WATCH_DIR || "(ismeretlen WATCH_DIR)", [msg]);
   } finally {
+    // Hibás futás után is írunk életjelet: a figyelő azt nézi, hogy
+    // egyáltalán FUT-e a feltöltés - a hibás futásról már ment e-mail.
+    await writeHeartbeat(completed);
     isRunning = false;
   }
 }
